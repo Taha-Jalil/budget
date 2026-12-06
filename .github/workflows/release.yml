@@ -1,0 +1,24 @@
+# Builds budget.exe on Windows and attaches it to a GitHub Release
+# whenever you push a tag like v0.1.0:
+#   git tag v0.1.0
+#   git push origin v0.1.0
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/budget.exe
