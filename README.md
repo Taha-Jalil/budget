@@ -21,14 +21,19 @@ It opens with made-up sample data so you can try it straight away.
 
 ![Transactions tab](screenshot-transactions.png)
 
-- **Overview:** money in, out and net for the month, budget progress bars (green, amber near the limit, red when over), and spending by category.
-- **Transactions:** every transaction with short dates and lined-up amounts. Click a column header to sort, search by text, or show only uncategorised ones. Right-click a row to change its category by hand (marked ✎).
+- **Overview:** a plain-English summary ("You spent $474.36 in November"), what came in, went out and was kept, budget bars, and where the money went.
+- **Transactions:** grouped by week, with tidied-up names and a coloured label for each category. A yellow banner shows how many still need a category; pick one from the row, or right-click any row to change it (marked "yours").
 - **Trends:** spending per month as a bar chart, for everything or one category, with the budget drawn as a dashed line.
 - **Subscriptions:** merchants charged once a month for nearly the same amount, with the monthly and yearly total.
 - **Insights:** key facts about the month (savings rate, biggest categories, changes from last month, budgets, biggest payments), plus a local AI that explains them. See below.
-- **Export report…** saves the month's category totals and transactions as a CSV.
+- **More → Export report…** saves the month's category totals and transactions as a CSV.
 - **Remembers everything** (statements, rules, budgets, manual changes, theme, text size) between runs. Use More → Clear all transactions to start fresh.
-- **Light/dark** toggle and **A−/A+** text size, top right.
+
+Each category keeps one colour everywhere (Bills blue, Groceries green, Shopping orange, Food raspberry, Transport violet, Subscriptions teal), so you can spot it on any screen.
+
+![Dark mode](screenshot-dark.png)
+- **Rules:** a page of its own for keyword rules, grouped by category.
+- **Light and dark mode** and text size, under **More**.
 
 ## Use your own statement
 
@@ -41,7 +46,7 @@ Loading a statement that overlaps one you already loaded only adds the new trans
 
 A rule is a keyword and a category: any description containing `grab` becomes `Transport`. The top matching rule wins, and rules you add go to the top. Rules are grouped by category on the left.
 
-- Click a blue **uncategorised** description to start a rule for it, pick a category, then press **Add rule**.
+- On the **Rules** page, type a keyword, pick a category, then press **Add rule**. From a transaction, choose **Make a rule for this…** to start one.
 - **Import… / Export…** share rules as a CSV. **Reset** goes back to the built-in rules.
 - Set monthly budgets under **Overview → Edit budgets**.
 
@@ -64,7 +69,8 @@ To try the model from the command line: `cargo test --release -- --ignored --noc
 - `src/ledger.rs`: reading statements, money maths, dates, categorising, merging without duplicates and finding subscriptions. No GUI code. Money is stored as whole cents in an `i64`, never as a decimal `f64`, to avoid rounding errors.
 - `src/insights.rs`: works out the key facts for a month. No AI here, just Rust.
 - `src/ai.rs`: downloads the model and runs it on a background thread with [candle](https://github.com/huggingface/candle), Hugging Face's pure-Rust machine learning library.
-- `src/main.rs`: the window, built with [egui](https://github.com/emilk/egui) through `eframe`. File dialogs come from `rfd`.
+- `src/view.rs` and `src/theme.rs`: drawing every screen, and the fonts and colours.
+- `src/main.rs`: the app's data and what the buttons do, built with [egui](https://github.com/emilk/egui) through `eframe`. File dialogs come from `rfd`.
 - `assets/sample_statement.csv`: the made-up sample data.
 
 Run the tests with `cargo test`.
@@ -73,6 +79,10 @@ Run the tests with `cargo test`.
 
 - Read bank transaction-alert emails to update automatically.
 - Create a brand-new category from the right-click menu.
+
+## Fonts
+
+The app bundles Instrument Sans, Bricolage Grotesque and IBM Plex Mono, all under the SIL Open Font License (see `assets/fonts/`).
 
 ## Download
 

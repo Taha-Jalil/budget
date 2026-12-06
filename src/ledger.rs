@@ -532,6 +532,48 @@ pub fn merchant(description: &str) -> String {
     }
 }
 
+/// Short weekday name for a "YYYY-MM-DD" date, e.g. "Mon".
+/// Uses Sakamoto's method, so no date library is needed.
+pub fn weekday(ymd: &str) -> &'static str {
+    let parts: Vec<i64> = ymd.split('-').filter_map(|p| p.parse().ok()).collect();
+    if parts.len() != 3 {
+        return "";
+    }
+    let (mut y, m, d) = (parts[0], parts[1], parts[2]);
+    const T: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    if m < 3 {
+        y -= 1;
+    }
+    if !(1..=12).contains(&m) {
+        return "";
+    }
+    let day = (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d).rem_euclid(7);
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][day as usize]
+}
+
+/// Makes a bank description easier to read: "SHENG SIONG YISHUN" becomes
+/// "Sheng Siong Yishun". Short codes like "SG" and words with digits stay
+/// as they are.
+pub fn tidy_name(description: &str) -> String {
+    let mut words = Vec::new();
+    for word in description.split_whitespace() {
+        let has_digit = word.chars().any(|c| c.is_ascii_digit());
+        let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+        if has_digit || letters <= 2 || word.contains('/') {
+            words.push(word.to_string());
+        } else {
+            let lower = word.to_lowercase();
+            let mut chars = lower.chars();
+            let first = chars
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            words.push(format!("{first}{}", chars.as_str()));
+        }
+    }
+    words.join(" ")
+}
+
 /// A charge that repeats every month.
 #[derive(Debug, Clone)]
 pub struct Subscription {
@@ -717,5 +759,21 @@ mod tests {
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].merchant, "spotify");
         assert_eq!(subs[0].typical_cents, -1198);
+    }
+
+    #[test]
+    fn weekdays() {
+        assert_eq!(weekday("2026-11-30"), "Mon");
+        assert_eq!(weekday("2026-12-06"), "Sun");
+        assert_eq!(weekday("2024-02-29"), "Thu");
+    }
+
+    #[test]
+    fn tidies_names() {
+        assert_eq!(tidy_name("SHENG SIONG YISHUN"), "Sheng Siong Yishun");
+        assert_eq!(tidy_name("AMAZON SG"), "Amazon SG");
+        assert_eq!(tidy_name("GRAB *RIDE 8812"), "Grab *ride 8812");
+        assert_eq!(tidy_name("NETFLIX.COM"), "Netflix.com");
+        assert_eq!(tidy_name("BUS/MRT 2041"), "BUS/MRT 2041");
     }
 }

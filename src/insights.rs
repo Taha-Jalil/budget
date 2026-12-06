@@ -36,6 +36,35 @@ fn percent_change(now: i64, before: i64) -> i64 {
     ((now - before) as f64 / before as f64 * 100.0).round() as i64
 }
 
+/// "2026-10" -> "October".
+fn month_word(month: &str) -> String {
+    const NAMES: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let m: usize = month.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
+    NAMES[m.clamp(1, 12) - 1].to_string()
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].clone(),
+        n => format!("{} and {}", items[..n - 1].join(", "), items[n - 1]),
+    }
+}
+
 /// Short, numbered facts about `month`, ready to show on screen or to give
 /// to the AI. Amounts are already formatted, so the AI never has to add up.
 pub fn facts(
@@ -44,10 +73,10 @@ pub fn facts(
     budgets: &BTreeMap<String, i64>,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    let label = ledger::month_label(month);
+    let label = month_word(month);
     let this: Vec<&Transaction> = transactions.iter().filter(|t| t.month == month).collect();
     if this.is_empty() {
-        out.push(format!("There are no transactions in {label}."));
+        out.push(format!("Nothing in {label} yet."));
         return out;
     }
 
@@ -56,14 +85,14 @@ pub fn facts(
     let by_category = spending_by_category(transactions, month);
     let spent: i64 = by_category.values().sum();
     out.push(format!(
-        "In {label}, money in was {} and spending was {}, leaving {}.",
+        "{} came in and {} went out, so you kept {}.",
         ledger::money(money_in),
         ledger::money(spent),
         ledger::money(money_in - spent)
     ));
     if money_in > 0 {
         let rate = (money_in - spent) as f64 / money_in as f64 * 100.0;
-        out.push(format!("That is a savings rate of {rate:.0}% of money in."));
+        out.push(format!("You kept {rate:.0}% of what came in."));
     }
 
     // Biggest categories.
@@ -74,22 +103,22 @@ pub fn facts(
         .take(3)
         .map(|(c, cents)| {
             let share = **cents as f64 / spent.max(1) as f64 * 100.0;
-            format!("{c} {} ({share:.0}%)", ledger::money(**cents))
+            format!("{c} ({}, {share:.0}%)", ledger::money(**cents))
         })
         .collect();
     if !top.is_empty() {
-        out.push(format!("Biggest spending categories: {}.", top.join(", ")));
+        out.push(format!("Most of it went on {}.", and_list(&top)));
     }
 
     // Compared with the month before.
     if let Some(prev) = previous_month(transactions, month) {
-        let prev_label = ledger::month_label(&prev);
+        let prev_label = month_word(&prev);
         let before = spending_by_category(transactions, &prev);
         let prev_spent: i64 = before.values().sum();
         let change = percent_change(spent, prev_spent);
-        let direction = if spent >= prev_spent { "up" } else { "down" };
+        let direction = if spent >= prev_spent { "more" } else { "less" };
         out.push(format!(
-            "Total spending is {direction} {}% on {prev_label} ({} then).",
+            "You spent {}% {direction} than in {prev_label} ({} then).",
             change.abs(),
             ledger::money(prev_spent)
         ));
@@ -98,6 +127,9 @@ pub fn facts(
         categories.sort();
         categories.dedup();
         for c in categories {
+            if c == UNCATEGORISED {
+                continue;
+            }
             let now = by_category.get(c).copied().unwrap_or(0);
             let then = before.get(c).copied().unwrap_or(0);
             // Only mention changes that are big in both dollars and percent.
@@ -106,18 +138,18 @@ pub fn facts(
             }
             if then == 0 {
                 out.push(format!(
-                    "{c}: {} this month, nothing in {prev_label}.",
+                    "{c} is new this month: {}, against nothing in {prev_label}.",
                     ledger::money(now)
                 ));
             } else if now == 0 {
                 out.push(format!(
-                    "{c}: nothing this month, {} in {prev_label}.",
+                    "Nothing on {c} this month, against {} in {prev_label}.",
                     ledger::money(then)
                 ));
             } else if percent_change(now, then).abs() >= 25 {
-                let word = if now > then { "up" } else { "down" };
+                let word = if now > then { "jumped" } else { "fell" };
                 out.push(format!(
-                    "{c} is {word} {}%: {} this month, {} in {prev_label}.",
+                    "{c} {word} {}%: {} this month, against {} in {prev_label}.",
                     percent_change(now, then).abs(),
                     ledger::money(now),
                     ledger::money(then)
@@ -135,16 +167,15 @@ pub fn facts(
         let pct = used as f64 / *budget as f64 * 100.0;
         if used > *budget {
             out.push(format!(
-                "Over budget on {category}: spent {} of {} ({} over).",
+                "You went {} over on {category} ({} of {}).",
+                ledger::money(used - budget),
                 ledger::money(used),
-                ledger::money(*budget),
-                ledger::money(used - budget)
+                ledger::money(*budget)
             ));
         } else if pct >= 85.0 {
             out.push(format!(
-                "Close to the {category} budget: {} of {} used ({pct:.0}%).",
-                ledger::money(used),
-                ledger::money(*budget)
+                "{category} is at {pct:.0}% of its budget, with {} left.",
+                ledger::money(budget - used)
             ));
         }
     }
@@ -160,15 +191,15 @@ pub fn facts(
         .take(3)
         .map(|t| {
             format!(
-                "{} {} on {}",
-                t.description,
+                "{} {} ({})",
+                ledger::tidy_name(&t.description),
                 ledger::money(-t.cents),
-                ledger::short_date(&t.ymd, false)
+                ledger::short_date(&t.ymd, false).trim_start_matches('0')
             )
         })
         .collect();
     if !biggest.is_empty() {
-        out.push(format!("Biggest single payments: {}.", biggest.join("; ")));
+        out.push(format!("Biggest payments: {}.", and_list(&biggest)));
     }
 
     // Where the money goes most often.
@@ -192,7 +223,8 @@ pub fn facts(
     frequent.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.0.cmp(&b.0)));
     for (name, (count, cents)) in frequent.iter().take(3) {
         out.push(format!(
-            "Paid {name} {count} times this month, {} in total.",
+            "You paid {} {count} times, {} in all.",
+            ledger::tidy_name(name),
             ledger::money(*cents)
         ));
     }
@@ -201,19 +233,22 @@ pub fn facts(
     let subs = ledger::find_subscriptions(transactions, 2);
     if !subs.is_empty() {
         let monthly: i64 = subs.iter().map(|s| -s.typical_cents).sum();
-        let names: Vec<&str> = subs.iter().map(|s| s.example.as_str()).collect();
+        let names: Vec<String> = subs.iter().map(|s| ledger::tidy_name(&s.example)).collect();
+        let verb = if names.len() == 1 { "comes" } else { "come" };
         out.push(format!(
-            "Repeating monthly charges add up to about {} a month ({} a year): {}.",
+            "{} {verb} back every month: about {} a month, or {} a year.",
+            and_list(&names),
             ledger::money(monthly),
-            ledger::money(monthly * 12),
-            names.join(", ")
+            ledger::money(monthly * 12)
         ));
     }
 
     let unknown = this.iter().filter(|t| t.category == UNCATEGORISED).count();
     if unknown > 0 {
         out.push(format!(
-            "{unknown} transaction(s) this month have no category yet."
+            "{unknown} transaction{} still need{} a category.",
+            if unknown == 1 { "" } else { "s" },
+            if unknown == 1 { "s" } else { "" }
         ));
     }
 
@@ -261,16 +296,10 @@ mod tests {
         budgets.insert("Transport".to_string(), 3000);
         let facts = facts(&sample(), "2026-11", &budgets);
         let all = facts.join("\n");
-        assert!(all.contains("money in was $2,840.00"), "{all}");
-        assert!(
-            all.contains("compared") || all.contains("on Oct 2026"),
-            "{all}"
-        );
-        assert!(all.contains("Over budget on Transport"), "{all}");
-        assert!(
-            all.contains("SINGTEL MOBILE") || all.contains("Repeating"),
-            "{all}"
-        );
+        assert!(all.contains("$2,840.00 came in"), "{all}");
+        assert!(all.contains("than in October"), "{all}");
+        assert!(all.contains("over on Transport"), "{all}");
+        assert!(all.contains("every month"), "{all}");
     }
 
     #[test]
