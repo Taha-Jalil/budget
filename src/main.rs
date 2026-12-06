@@ -369,6 +369,38 @@ impl BudgetApp {
         by_category
     }
 
+    fn save_pdf_text(&mut self) {
+        let Some(pdf) = rfd::FileDialog::new()
+            .set_title("Pick a PDF statement")
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+        else {
+            return;
+        };
+        let text = match pdf::describe_pdf(&pdf, &self.saved.rules) {
+            Ok(text) => text,
+            Err(e) => {
+                self.status = format!("Couldn't open {}: {e}", file_name(&pdf));
+                return;
+            }
+        };
+        let Some(out) = rfd::FileDialog::new()
+            .set_title("Save what the app read")
+            .add_filter("Text", &["txt"])
+            .set_file_name("statement-text.txt")
+            .save_file()
+        else {
+            return;
+        };
+        self.status = match std::fs::write(&out, text) {
+            Ok(()) => format!(
+                "Saved {}. Blank out anything private before sharing it.",
+                file_name(&out)
+            ),
+            Err(e) => format!("Couldn't save: {e}"),
+        };
+    }
+
     fn export_report(&mut self) {
         let picked = rfd::FileDialog::new()
             .set_title("Export report")

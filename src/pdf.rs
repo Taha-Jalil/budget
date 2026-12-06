@@ -55,10 +55,52 @@ const MONEY_IN_WORDS: [&str; 10] = [
 pub fn load_pdf(path: &Path, rules: &[Rule]) -> Result<Loaded, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let rules = rules.to_vec();
+    guarded(move || load_pdf_bytes(&bytes, &rules))
+}
+
+/// The text the app pulls out of a PDF, followed by what it made of it.
+/// Used by "Save what the app read from a PDF", so people can show how
+/// their bank lays out a statement (after blanking out private details).
+pub fn describe_pdf(path: &Path, rules: &[Rule]) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let rules = rules.to_vec();
+    guarded(move || {
+        let text = extract_text(&bytes)?;
+        let loaded = load_pdf_text(&text, &rules);
+        let mut out = String::from(
+            "Text the Budget app read from this PDF.\n\
+             Blank out names, account numbers and anything private before sharing.\n\n\
+             ===== TEXT =====\n",
+        );
+        out.push_str(&text);
+        out.push_str("\n\n===== TRANSACTIONS FOUND =====\n");
+        for t in &loaded.transactions {
+            out.push_str(&format!(
+                "{} | {} | {}\n",
+                t.ymd,
+                t.description,
+                ledger::money(t.cents)
+            ));
+        }
+        out.push_str("\n===== LINES SKIPPED =====\n");
+        for w in &loaded.warnings {
+            out.push_str(w);
+            out.push('\n');
+        }
+        Ok(out)
+    })
+}
+
+/// Real PDFs can be odd enough to make the PDF library panic (or recurse
+/// very deeply), so PDF work runs on its own thread with a big stack, and a
+/// panic there becomes an error message instead of closing the app.
+fn guarded<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let worker = std::thread::Builder::new()
         .name("pdf".into())
         .stack_size(256 * 1024 * 1024)
-        .spawn(move || load_pdf_bytes(&bytes, &rules))
+        .spawn(work)
         .map_err(|e| e.to_string())?;
     match worker.join() {
         Ok(result) => result,
@@ -79,7 +121,7 @@ fn load_pdf_bytes(bytes: &[u8], rules: &[Rule]) -> Result<Loaded, String> {
     }
     let loaded = load_pdf_text(&text, rules);
     if loaded.transactions.is_empty() {
-        return Err("no transactions found in this PDF. If it's a statement, please tell Claude which bank it's from.".to_string());
+        return Err("no transactions found in this PDF. To help fix it, use More, then \"Save what the app read from a PDF\", blank out private details, and share a few lines".to_string());
     }
     Ok(loaded)
 }
@@ -149,6 +191,101 @@ struct Amount {
 }
 
 pub fn load_pdf_text(text: &str, rules: &[Rule]) -> Loaded {
+    let loaded = parse_lines(text, rules);
+    if !loaded.transactions.is_empty() {
+        return loaded;
+    }
+    // Some PDFs come out with one transaction spread over several lines
+    // (date, then description, then amounts). Put those back together.
+    let regrouped = parse_lines(&regroup(text), rules);
+    if regrouped.transactions.is_empty() {
+        loaded
+    } else {
+        regrouped
+    }
+}
+
+/// Rebuilds one line per transaction: a line starting with a date begins a
+/// new transaction, and the next few lines without a date belong to it.
+/// Amounts are moved to the end, where `parse_lines` expects them.
+fn regroup(text: &str) -> String {
+    const MAX_EXTRA_LINES: usize = 5;
+    let mut out: Vec<String> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut extra = 0;
+    let mut open = false;
+
+    let finish = |words: &mut Vec<String>, out: &mut Vec<String>| {
+        if words.is_empty() {
+            return;
+        }
+        let (mut text, mut money): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        let mut i = 0;
+        // The date stays at the front.
+        let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        let used = date_at(&refs, 0).map(|d| d.3).unwrap_or(0);
+        text.extend(words[..used].iter().cloned());
+        i += used;
+        while i < words.len() {
+            let w = &words[i];
+            let next_is_crdr = words
+                .get(i + 1)
+                .is_some_and(|n| n.eq_ignore_ascii_case("CR") || n.eq_ignore_ascii_case("DR"));
+            if parse_amount(w).is_some() {
+                if next_is_crdr {
+                    money.push(format!("{w} {}", words[i + 1]));
+                    i += 2;
+                    continue;
+                }
+                money.push(w.clone());
+            } else {
+                text.push(w.clone());
+            }
+            i += 1;
+        }
+        text.extend(money);
+        out.push(text.join(" "));
+        words.clear();
+    };
+
+    for raw in text.lines() {
+        let line: Vec<&str> = raw.split_whitespace().collect();
+        if line.is_empty() {
+            continue;
+        }
+        let joined = line.join(" ");
+        // A card's posting date on its own line, right after the
+        // transaction date, belongs to the same transaction.
+        let only_dates_so_far = {
+            let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+            open && date_at(&refs, 0).is_some_and(|d| d.3 == refs.len())
+        };
+        if date_at(&line, 0).is_some() && !only_dates_so_far {
+            finish(&mut words, &mut out);
+            words.extend(line.iter().map(|w| w.to_string()));
+            extra = 0;
+            open = true;
+        } else if open
+            && extra < MAX_EXTRA_LINES
+            && !is_column_header(&joined)
+            && !(NOT_TRANSACTIONS
+                .iter()
+                .any(|w| joined.to_uppercase().contains(w))
+                && words.len() > 2)
+        {
+            words.extend(line.iter().map(|w| w.to_string()));
+            extra += 1;
+        } else {
+            finish(&mut words, &mut out);
+            open = false;
+            out.push(joined);
+        }
+    }
+    finish(&mut words, &mut out);
+    out.join("\n")
+}
+
+fn parse_lines(text: &str, rules: &[Rule]) -> Loaded {
     let year = statement_year(text);
     let card = looks_like_card(text);
     let mut transactions: Vec<Transaction> = Vec::new();
@@ -488,6 +625,21 @@ fn parse_amount(word: &str) -> Option<Amount> {
 }
 
 /// Column headings, which can sit between transactions on a new page.
+/// A row of column titles, like "Date Description Withdrawal Deposit".
+fn is_column_header(line: &str) -> bool {
+    let upper = line.to_uppercase();
+    let titles = [
+        "DATE",
+        "DESCRIPTION",
+        "DETAILS",
+        "WITHDRAWAL",
+        "DEPOSIT",
+        "BALANCE",
+        "AMOUNT",
+    ];
+    upper.contains("PAGE ") || titles.iter().filter(|w| upper.contains(*w)).count() >= 2
+}
+
 fn is_header(line: &str) -> bool {
     let upper = line.to_uppercase();
     [
@@ -580,6 +732,44 @@ mod tests {
         assert!(parse_amount("2026").is_none());
         assert!(parse_amount("10,64.00").is_none());
         assert!(parse_amount("123456").is_none());
+    }
+
+    #[test]
+    fn transactions_split_over_several_lines() {
+        // Account statement where each column comes out on its own line.
+        let text = "Statement of Account\nDetails of Your Account for the period 01 Nov 2026 to 30 Nov 2026\n\
+            Date Description Withdrawal (-) Deposit (+) Balance\n\
+            01 Nov\nBalance Brought Forward\n2,000.00\n\
+            03 Nov\nNETS QR PAYMENT\nKOPITIAM BISHAN\n6.50\n1,993.50\n\
+            05 Nov\nFUNDS TRANSFER\nSALARY ACME PTE LTD\n2,500.00\n4,493.50\n\
+            07 Nov\nCASH DEPOSIT\n100.00\n4,593.50\n\
+            Balance Carried Forward 4,593.50\n";
+        let loaded = load_pdf_text(text, &ledger::default_rules());
+        let t = &loaded.transactions;
+        assert_eq!(t.len(), 3, "{t:?}");
+        assert_eq!(t[0].cents, -650);
+        assert!(
+            t[0].description.contains("KOPITIAM"),
+            "{}",
+            t[0].description
+        );
+        assert_eq!(t[1].cents, 250000);
+        assert_eq!(t[2].cents, 10000);
+        assert_eq!(t[2].ymd, "2026-11-07");
+    }
+
+    #[test]
+    fn card_with_dates_on_their_own_lines() {
+        let text = "Credit Card Statement\nStatement Date 15 Nov 2026\n\
+            Date Description Amount\n\
+            02 NOV\n03 NOV\nGRAB* RIDE SINGAPORE\n14.20\n\
+            05 NOV\nPAYMENT - THANK YOU\n300.00 CR\n";
+        let loaded = load_pdf_text(text, &ledger::default_rules());
+        let t = &loaded.transactions;
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert_eq!(t[0].cents, -1420);
+        assert_eq!(t[0].ymd, "2026-11-02");
+        assert_eq!(t[1].cents, 30000);
     }
 }
 

@@ -199,6 +199,10 @@ impl BudgetApp {
                 self.export_report();
                 ui.close();
             }
+            if ui.button("Save what the app read from a PDF…").clicked() {
+                self.save_pdf_text();
+                ui.close();
+            }
             if ui.button("Load sample data").clicked() {
                 self.load_sample();
                 ui.close();
