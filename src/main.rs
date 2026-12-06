@@ -582,7 +582,30 @@ impl eframe::App for BudgetApp {
     }
 }
 
+/// The app has no console window on Windows, so a crash would vanish
+/// without a word. This writes what went wrong to crash.txt in the app's
+/// data folder (on Windows, %APPDATA%\\Budget\\data), then lets the
+/// usual handling carry on.
+fn log_crashes() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Panics on the PDF worker thread are caught and shown as a message.
+        if std::thread::current().name() != Some("pdf")
+            && let Some(dir) = eframe::storage_dir("Budget")
+        {
+            let _ = std::fs::create_dir_all(&dir);
+            let report = format!(
+                "Budget crashed.\n\n{info}\n\n{}\n",
+                std::backtrace::Backtrace::force_capture()
+            );
+            let _ = std::fs::write(dir.join("crash.txt"), report);
+        }
+        previous(info);
+    }));
+}
+
 fn main() -> eframe::Result {
+    log_crashes();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Budget")

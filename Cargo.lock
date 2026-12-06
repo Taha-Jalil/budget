@@ -565,6 +565,7 @@ dependencies = [
  "candle-transformers",
  "csv",
  "eframe",
+ "lopdf",
  "pdf-extract",
  "rfd",
  "serde",

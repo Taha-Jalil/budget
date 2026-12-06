@@ -81,10 +81,7 @@ pub fn default_rules() -> Vec<Rule> {
 /// Turns money text like "-12.50", "1,500" or "$3.2" into whole cents.
 /// Cents in an i64 avoid the rounding errors of adding up f64 money.
 pub fn parse_cents(text: &str) -> Result<i64, String> {
-    let mut cleaned = text
-        .trim()
-        .replace([',', '$'], "")
-        .replace("SGD", "");
+    let mut cleaned = text.trim().replace([',', '$'], "").replace("SGD", "");
     cleaned = cleaned.trim().to_string();
     if cleaned.is_empty() {
         return Err("empty amount".to_string());

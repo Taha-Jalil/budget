@@ -48,18 +48,29 @@ const MONEY_IN_WORDS: [&str; 10] = [
     "GIRO CREDIT",
 ];
 
+/// Reads a PDF statement. Real PDFs can be odd enough to make the PDF
+/// library panic (or recurse very deeply), so the work runs on its own
+/// thread with a big stack, and a panic there becomes an error message
+/// instead of closing the app.
 pub fn load_pdf(path: &Path, rules: &[Rule]) -> Result<Loaded, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let text = match pdf_extract::extract_text_from_mem(&bytes) {
-        Ok(text) => text,
-        Err(e) => {
-            let message = e.to_string().to_lowercase();
-            if message.contains("encrypt") || message.contains("password") {
-                return Err(LOCKED.to_string());
-            }
-            return Err(format!("couldn't read this PDF ({e})"));
-        }
-    };
+    let rules = rules.to_vec();
+    let worker = std::thread::Builder::new()
+        .name("pdf".into())
+        .stack_size(256 * 1024 * 1024)
+        .spawn(move || load_pdf_bytes(&bytes, &rules))
+        .map_err(|e| e.to_string())?;
+    match worker.join() {
+        Ok(result) => result,
+        Err(panic) => Err(format!(
+            "couldn't read this PDF ({}). Try opening it, choosing Print, then \"Save as PDF\", and load that copy",
+            panic_message(&panic)
+        )),
+    }
+}
+
+fn load_pdf_bytes(bytes: &[u8], rules: &[Rule]) -> Result<Loaded, String> {
+    let text = extract_text(bytes)?;
     if text.trim().is_empty() {
         return Err(
             "this PDF has no text in it (it may be a scanned image). Download the e-statement from internet banking instead."
@@ -71,6 +82,52 @@ pub fn load_pdf(path: &Path, rules: &[Rule]) -> Result<Loaded, String> {
         return Err("no transactions found in this PDF. If it's a statement, please tell Claude which bank it's from.".to_string());
     }
     Ok(loaded)
+}
+
+/// Pulls the text out of a PDF. pdf-extract keeps lines in a better order,
+/// so it goes first; if it fails or panics, lopdf's simpler reader has a go.
+fn extract_text(bytes: &[u8]) -> Result<String, String> {
+    let first = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes));
+    let first_problem = match first {
+        Ok(Ok(text)) if !text.trim().is_empty() => return Ok(text),
+        Ok(Ok(_)) => "no text".to_string(),
+        Ok(Err(e)) => e.to_string(),
+        Err(panic) => panic_message(&panic),
+    };
+    let lower = first_problem.to_lowercase();
+    if lower.contains("encrypt") || lower.contains("password") {
+        return Err(LOCKED.to_string());
+    }
+    // Err(true) means the PDF is locked.
+    let second = std::panic::catch_unwind(|| -> Result<String, bool> {
+        let doc = lopdf::Document::load_mem(bytes).map_err(|_| false)?;
+        if doc.is_encrypted() {
+            return Err(true);
+        }
+        let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+        let text: Vec<String> = doc
+            .extract_text_chunks(&pages)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        Ok(text.join("\n"))
+    });
+    match second {
+        Ok(Ok(text)) if !text.trim().is_empty() => Ok(text),
+        Ok(Ok(_)) if first_problem == "no text" => Ok(String::new()),
+        Ok(Err(true)) => Err(LOCKED.to_string()),
+        _ => Err(format!(
+            "couldn't read this PDF ({first_problem}). Try opening it, choosing Print, then \"Save as PDF\", and load that copy"
+        )),
+    }
+}
+
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "unknown problem".to_string())
 }
 
 const LOCKED: &str = "this PDF is password-protected. Open it in your PDF reader, choose Print, then \"Save as PDF\" to make an unlocked copy, and load that copy";
@@ -111,10 +168,11 @@ pub fn load_pdf_text(text: &str, rules: &[Rule]) -> Loaded {
                 && line.len() < 60
                 && amounts_at_end(&line).1.is_empty()
                 && !is_header(&line)
-                && let Some(last) = transactions.last_mut() {
-                    last.description = format!("{} {}", last.description, line);
-                    last.category = ledger::categorise(&last.description, rules);
-                }
+                && let Some(last) = transactions.last_mut()
+            {
+                last.description = format!("{} {}", last.description, line);
+                last.category = ledger::categorise(&last.description, rules);
+            }
             can_continue = false;
             continue;
         };
@@ -147,12 +205,13 @@ pub fn load_pdf_text(text: &str, rules: &[Rule]) -> Loaded {
                 b.cents * b.sign.unwrap_or(1)
             };
             if sign.is_none()
-                && let Some(old) = balance {
-                    let change = new_balance - old;
-                    if change.abs() == amount.cents {
-                        sign = Some(change.signum());
-                    }
+                && let Some(old) = balance
+            {
+                let change = new_balance - old;
+                if change.abs() == amount.cents {
+                    sign = Some(change.signum());
                 }
+            }
             balance = Some(new_balance);
         }
         let sign = sign.unwrap_or_else(|| {
@@ -216,9 +275,10 @@ fn statement_year(text: &str) -> (i32, u32) {
                 }
                 let candidate = words[i..i + n].join(" ");
                 if let Ok(ymd) = ledger::parse_date(&candidate)
-                    && best.as_ref().is_none_or(|b| &ymd > b) {
-                        best = Some(ymd);
-                    }
+                    && best.as_ref().is_none_or(|b| &ymd > b)
+                {
+                    best = Some(ymd);
+                }
             }
         }
     }
@@ -292,7 +352,9 @@ fn date_at(words: &[&str], i: usize) -> Option<(Option<String>, u32, u32, usize)
     }
     // 03 Nov 2026, 03 NOV, 03NOV
     let (day_text, month_text, used) = if first.len() > 3
-        && first[..2].chars().all(|c| c.is_ascii_digit())
+        && first
+            .get(..2)
+            .is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()))
         && month_number(&first[2..]).is_some()
     {
         (&first[..2], &first[2..], 1)
@@ -305,9 +367,10 @@ fn date_at(words: &[&str], i: usize) -> Option<(Option<String>, u32, u32, usize)
         return None;
     }
     if let Some(y) = words.get(i + used).and_then(|w| w.parse::<i32>().ok())
-        && (1990..=2100).contains(&y) {
-            return Some((Some(format!("{y:04}-{m:02}-{d:02}")), d, m, used + 1));
-        }
+        && (1990..=2100).contains(&y)
+    {
+        return Some((Some(format!("{y:04}-{m:02}-{d:02}")), d, m, used + 1));
+    }
     Some((None, d, m, used))
 }
 
@@ -378,15 +441,21 @@ fn parse_amount(word: &str) -> Option<Amount> {
     let mut w = word.trim();
     let mut sign = None;
     let mut from_crdr = false;
-    let upper = w.to_uppercase();
-    if upper.ends_with("CR") || upper.ends_with("DR") {
-        sign = Some(if upper.ends_with("CR") { 1 } else { -1 });
+    // Only ASCII is cut off here, so slicing can't land inside a
+    // multi-byte character such as "é" or "–".
+    let tail = w.get(w.len().saturating_sub(2)..).unwrap_or("");
+    if tail.eq_ignore_ascii_case("CR") || tail.eq_ignore_ascii_case("DR") {
+        sign = Some(if tail.eq_ignore_ascii_case("CR") {
+            1
+        } else {
+            -1
+        });
         from_crdr = true;
         w = &w[..w.len() - 2];
     }
-    if w.starts_with('(') && w.ends_with(')') {
+    if let Some(inner) = w.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
         sign = Some(-1);
-        w = &w[1..w.len() - 1];
+        w = inner;
     }
     if let Some(rest) = w.strip_prefix('-').or_else(|| w.strip_prefix('−')) {
         sign = Some(-1);
@@ -520,8 +589,78 @@ mod locked_tests {
 
     #[test]
     fn locked_pdf_says_how_to_unlock() {
-        let result = load_pdf(Path::new("tests/fixtures/locked.pdf"), &ledger::default_rules());
+        let result = load_pdf(
+            Path::new("tests/fixtures/locked.pdf"),
+            &ledger::default_rules(),
+        );
         let message = result.err().expect("should fail");
         assert!(message.contains("password"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    #[test]
+    fn odd_text_never_panics() {
+        let pieces = [
+            "03 Nov",
+            "03/11/2026",
+            "03NOV",
+            "–",
+            "S$",
+            "€",
+            "é",
+            " ",
+            "  ",
+            "1,234.56",
+            "12.50",
+            "CR",
+            "DR",
+            "(",
+            ")",
+            "-",
+            "\n",
+            "Balance B/F",
+            "01 Dec 2026",
+            "31",
+            "/",
+            "NOV",
+            "é1.0",
+            "0",
+            ".",
+            ",",
+            "ﬁ",
+            "\u{a0}",
+            "\t",
+            "2026-11-03",
+            "(",
+            ")",
+            "ÉCR",
+            "é)",
+            "(é",
+            "日本",
+            "03日",
+            "1é",
+            "CR(",
+            "\u{301}",
+            "Ⅻ",
+            "İ",
+        ];
+        let rules = crate::ledger::default_rules();
+        let mut seed: u64 = 12345;
+        for _ in 0..2_000_000 {
+            let mut text = String::new();
+            let n = (seed % 25) as usize;
+            for _ in 0..n {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                text.push_str(pieces[(seed >> 33) as usize % pieces.len()]);
+            }
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let r = std::panic::catch_unwind(|| load_pdf_text(&text, &rules));
+            assert!(r.is_ok(), "panicked on {text:?}");
+        }
     }
 }

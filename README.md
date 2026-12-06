@@ -48,6 +48,7 @@ The app doesn't have a separate reader per bank. It pulls the text out of the PD
 
 - **Password-protected PDF?** Open it in your PDF reader, choose **Print**, then **Save as PDF**. The copy has no password.
 - **Scanned PDF (a picture of a page)?** There's no text to read, so the app will say it found nothing. Use the CSV export instead.
+- **If the app ever closes on its own**, it leaves a `crash.txt` in `%APPDATA%\Budget\data`. Send that file along with the bug report.
 - So far this has only been tested on made-up PDFs in bank-account, credit-card and signed-amount layouts, not on real bank statements. If yours comes out wrong, the lines it couldn't read are listed at the bottom of the Transactions tab.
 
 ### CSV files
