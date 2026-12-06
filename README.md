@@ -46,6 +46,8 @@ Loading a statement that overlaps one you already loaded only adds the new trans
 
 The app doesn't have a separate reader per bank. It pulls the text out of the PDF and looks for lines that start with a date and end with an amount, which is how DBS/POSB, OCBC, UOB, Citi, HSBC, Standard Chartered and Maybank statements are laid out. To decide whether money went in or out it uses, in order: a `CR`/`DR` mark, a minus sign or brackets, the change in the running balance, and finally whether it's a credit card statement (where a plain amount is a charge). Lines like "Balance B/F" and totals are skipped, and a description that wraps onto a second line is joined back up.
 
+Some banks' PDFs (DBS/POSB, for example) come out with all the text run together, with the amount glued onto a card number. For those, the app works each amount out from how much the running balance moved, which is exact. It also tidies the names: card numbers go, and PayNow lines become "PayNow to …" or "PayNow from …".
+
 - **Password-protected PDF?** Open it in your PDF reader, choose **Print**, then **Save as PDF**. The copy has no password.
 - **Scanned PDF (a picture of a page)?** There's no text to read, so the app will say it found nothing. Use the CSV export instead.
 - **If the app ever closes on its own**, it leaves a `crash.txt` in `%APPDATA%\Budget\data`. Send that file along with the bug report.

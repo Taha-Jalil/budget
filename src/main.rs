@@ -64,6 +64,8 @@ struct Saved {
     // Model files picked by hand. Empty means the downloaded ones.
     custom_model: String,
     custom_tokenizer: String,
+    // Which set of default rules this person has seen (see RULES_VERSION).
+    rules_version: u32,
 }
 
 impl Default for Saved {
@@ -78,6 +80,7 @@ impl Default for Saved {
             zoom: 1.0,
             tab: Tab::Overview,
             custom_model: String::new(),
+            rules_version: 0,
             custom_tokenizer: String::new(),
         }
     }
@@ -117,6 +120,21 @@ impl BudgetApp {
             Some(storage) => eframe::get_value(storage, eframe::APP_KEY).unwrap_or_default(),
             None => Saved::default(),
         };
+        let mut saved = saved;
+        if saved.rules_version < ledger::RULES_VERSION {
+            // Add default rules that are new since last time, without
+            // touching rules the person added or changed.
+            for rule in ledger::default_rules() {
+                let known = saved
+                    .rules
+                    .iter()
+                    .any(|r| r.keyword.eq_ignore_ascii_case(&rule.keyword));
+                if !known {
+                    saved.rules.push(rule);
+                }
+            }
+            saved.rules_version = ledger::RULES_VERSION;
+        }
         let first_run = saved.transactions.is_empty() && saved.sources.is_empty();
 
         let mut app = BudgetApp {

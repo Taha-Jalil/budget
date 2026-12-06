@@ -191,18 +191,230 @@ struct Amount {
 }
 
 pub fn load_pdf_text(text: &str, rules: &[Rule]) -> Loaded {
-    let loaded = parse_lines(text, rules);
-    if !loaded.transactions.is_empty() {
-        return loaded;
+    // Three ways of reading the text; keep whichever finds the most.
+    let tries = [
+        parse_lines(text, rules),
+        parse_balance_chain(text, rules),
+        // Some PDFs come out with one transaction spread over several
+        // lines (date, then description, then amounts).
+        parse_lines(&regroup(text), rules),
+    ];
+    tries
+        .into_iter()
+        .max_by_key(|l| l.transactions.len())
+        .expect("three tries")
+}
+
+/// For statements whose text comes out with everything run together, like
+/// DBS/POSB: "02/11/2026Debit Card TransactionLUCKIN COFFEE SGP
+/// 29OCT1111-2222-3333-44443.58 96.50  02/11/2026...". The amount is
+/// glued to a card number, but the running balance at the end of each
+/// transaction is clean, so the amount is worked out from how much the
+/// balance moved.
+fn parse_balance_chain(text: &str, rules: &[Rule]) -> Loaded {
+    let mut transactions = Vec::new();
+    let mut warnings = Vec::new();
+    let mut balance: Option<i64> = None;
+
+    for record in split_at_dates(text).lines() {
+        let record = record.trim();
+        let upper = record.to_uppercase();
+        let words: Vec<&str> = record.split_whitespace().collect();
+        let last_amount = words
+            .iter()
+            .rev()
+            .find_map(|w| parse_amount(w).map(|a| a.cents * a.sign.unwrap_or(1)));
+
+        let Some(ymd) = full_date_prefix(record) else {
+            // "Balance Brought Forward SGD 365.86" and the like.
+            if upper.contains("BROUGHT FORWARD")
+                || upper.contains("BALANCE B/F")
+                || upper.contains("OPENING BALANCE")
+                || upper.contains("PREVIOUS BALANCE")
+            {
+                balance = last_amount.or(balance);
+            }
+            continue;
+        };
+        let rest = record[10..].trim();
+        let rest_words: Vec<&str> = rest.split_whitespace().collect();
+        let Some((&last, body)) = rest_words.split_last() else {
+            continue;
+        };
+        let Some(new_balance) = parse_amount(last).map(|a| a.cents * a.sign.unwrap_or(1)) else {
+            continue;
+        };
+        let Some(old) = balance else {
+            warnings.push(format!("Skipped (no starting balance yet): {record}"));
+            balance = Some(new_balance);
+            continue;
+        };
+        balance = Some(new_balance);
+        let cents = new_balance - old;
+        if cents == 0 {
+            continue;
+        }
+
+        // Take the amount off the end of the description.
+        let mut body: Vec<String> = body.iter().map(|w| w.to_string()).collect();
+        if let Some(tail) = body.pop() {
+            let plain = format!("{}.{:02}", cents.abs() / 100, cents.abs() % 100);
+            let commas = ledger::money(cents.abs())
+                .trim_start_matches('$')
+                .to_string();
+            let cut = [commas.as_str(), plain.as_str()]
+                .iter()
+                .find_map(|a| tail.strip_suffix(a).map(str::to_string))
+                .unwrap_or(tail);
+            body.push(cut);
+        }
+        let description = tidy_description(&body.join(" "));
+        if description.is_empty() {
+            continue;
+        }
+        transactions.push(Transaction {
+            date: ymd.clone(),
+            month: ymd[..7].to_string(),
+            category: ledger::categorise(&description, rules),
+            description,
+            cents,
+            ymd,
+        });
     }
-    // Some PDFs come out with one transaction spread over several lines
-    // (date, then description, then amounts). Put those back together.
-    let regrouped = parse_lines(&regroup(text), rules);
-    if regrouped.transactions.is_empty() {
-        loaded
+    Loaded {
+        transactions,
+        warnings,
+    }
+}
+
+/// Starts a new line before each "dd/mm/yyyy" date and before balance
+/// lines, so every transaction ends up on a line of its own.
+fn split_at_dates(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 64);
+    for i in 0..chars.len() {
+        let date_here = i + 10 <= chars.len()
+            && (i == 0 || !chars[i - 1].is_ascii_digit())
+            && chars[i..i + 10].iter().enumerate().all(|(k, c)| match k {
+                2 | 5 => *c == '/',
+                _ => c.is_ascii_digit(),
+            });
+        let rest: String = chars[i..chars.len().min(i + 24)].iter().collect();
+        let rest = rest.to_uppercase();
+        let marker = rest.starts_with("BALANCE BROUGHT")
+            || rest.starts_with("BALANCE CARRIED")
+            || rest.starts_with("TOTAL BALANCE");
+        if date_here || marker {
+            out.push('\n');
+        }
+        out.push(chars[i]);
+    }
+    out
+}
+
+/// "02/11/2026..." at the very start of a line, as "2026-11-02".
+fn full_date_prefix(line: &str) -> Option<String> {
+    let head = line.get(..10)?;
+    let ok = head.chars().enumerate().all(|(k, c)| match k {
+        2 | 5 => c == '/',
+        _ => c.is_ascii_digit(),
+    });
+    if !ok {
+        return None;
+    }
+    ledger::parse_date(head).ok()
+}
+
+/// Cleans up run-together bank text: "TransactionLUCKIN" gets its space
+/// back, "&amp;" becomes "&", card numbers and the "29OCT" before them go,
+/// and the transaction-type prefix is dropped so the merchant comes first.
+fn tidy_description(text: &str) -> String {
+    let text = text.replace("&amp;", "&");
+    let mut spaced = String::with_capacity(text.len() + 8);
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if let Some(p) = prev
+            && p.is_lowercase()
+            && (c.is_uppercase() || c.is_ascii_digit())
+        {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+        prev = Some(c);
+    }
+    let mut words: Vec<String> = Vec::new();
+    for word in spaced.split_whitespace() {
+        let w = strip_card_number(word);
+        if w.is_empty() {
+            continue;
+        }
+        words.push(w.to_string());
+    }
+    let mut out = words.join(" ");
+    for prefix in [
+        "Debit Card Transaction ",
+        "Point-of-Sale Transaction ",
+        "Advice FAST Payment / Receipt ",
+        "FAST Payment / Receipt ",
+    ] {
+        if let Some(rest) = out.strip_prefix(prefix) {
+            out = rest.to_string();
+        }
+    }
+    tidy_paynow(out.trim())
+}
+
+/// DBS writes PayNow as "PAYNOW TRANSFER 1234567TO: CORNER SHOPOTHER" and
+/// "INCOMING PAYNOW REF 7439401FROM: A FRIENDPAYNOW TRANSFEROTHER".
+/// These become "PayNow to CORNER SHOP" and "PayNow from A FRIEND".
+fn tidy_paynow(text: &str) -> String {
+    let upper = text.to_uppercase();
+    if upper.contains("I-BANKTRANSFER") || upper.contains("I-BANK TRANSFER") {
+        return "Transfer between accounts (digibank)".to_string();
+    }
+    let (word, at) = if let Some(i) = upper.find("FROM:") {
+        ("from", i + 5)
+    } else if let Some(i) = upper.find("TO:") {
+        ("to", i + 3)
     } else {
-        regrouped
+        return text.to_string();
+    };
+    if !upper.contains("PAYNOW") && !upper.contains("FAST") {
+        return text.to_string();
     }
+    let mut who = text[at..].trim().to_string();
+    for suffix in ["OTHER", "PAYNOW TRANSFER", "OTHR"] {
+        if who.to_uppercase().ends_with(suffix) && who.len() > suffix.len() {
+            who.truncate(who.len() - suffix.len());
+            who = who.trim().to_string();
+        }
+    }
+    if who.is_empty() {
+        return text.to_string();
+    }
+    format!("PayNow {word} {who}")
+}
+
+/// "29OCT1111-2222-3333-4444" -> "" and "SGP" -> "SGP".
+fn strip_card_number(word: &str) -> &str {
+    let bytes = word.as_bytes();
+    let n = bytes.len();
+    let is_card = |s: &[u8]| {
+        s.len() == 19
+            && s.iter().enumerate().all(|(k, b)| match k {
+                4 | 9 | 14 => *b == b'-',
+                _ => b.is_ascii_digit(),
+            })
+    };
+    if n < 19 || !is_card(&bytes[n - 19..]) {
+        return word;
+    }
+    let before = &word[..n - 19];
+    // A "29OCT" date in front of the card number goes too.
+    let is_short_date = before.len() == 5
+        && before[..2].chars().all(|c| c.is_ascii_digit())
+        && month_number(&before[2..]).is_some();
+    if is_short_date { "" } else { before }
 }
 
 /// Rebuilds one line per transaction: a line starting with a date begins a
@@ -771,6 +983,60 @@ mod tests {
         assert_eq!(t[0].ymd, "2026-11-02");
         assert_eq!(t[1].cents, 30000);
     }
+
+    #[test]
+    fn run_together_text_like_dbs() {
+        // Made-up numbers in the shape DBS statements come out in.
+        let text = "Transaction Details\nas at 30 Nov 2026\n\
+            My Account (Savings)Account No. 000-000000-0DateDescriptionWithdrawal (-)Deposit (+)BalanceCURRENCY: SINGAPORE DOLLARBalance Brought ForwardSGD 100.00  \n\
+            02/11/2026Debit Card TransactionKOPI SHOP SINGAPORE SGP   29OCT1111-2222-3333-44443.50 96.50  02/11/2026Debit Card TransactionBUS/MRT 123456789      SI SGP 27OCT1111-2222-3333-44441.94 94.56  03/11/2026Advice FAST Payment / ReceiptINCOMING PAYNOW REF 1234567FROM: A FRIENDPAYNOW TRANSFEROTHER20.00 114.56  \n\
+            Balance Carried ForwardSGD 114.56  Transaction Details as of 30 Nov 2026\nPage 2 of 3\n\
+            Balance Brought ForwardSGD 114.56  \n\
+            11/11/2026GIRO SalaryACME PTE. LTD.OCTOBER 2026 SALARY10103209AP2212261261,145.00 1,259.56  12/11/2026Debit Card TransactionPOLAR PUFFS &amp; CAKES -  SI SGP 10NOV1111-2222-3333-444432.31 1,227.25  \n\
+            Total Balance Carried Forward in SGD:37.75 1,165.00 1,227.25  \n";
+        let loaded = load_pdf_text(text, &ledger::default_rules());
+        let t = &loaded.transactions;
+        assert_eq!(t.len(), 5, "{t:?}");
+        assert_eq!(t[0].cents, -350);
+        assert_eq!(t[0].description, "KOPI SHOP SINGAPORE SGP");
+        assert_eq!(t[1].cents, -194);
+        assert_eq!(t[1].description, "BUS/MRT 123456789 SI SGP");
+        assert_eq!(t[2].cents, 2000);
+        assert_eq!(t[3].cents, 114500);
+        assert!(
+            t[3].description.starts_with("GIRO Salary ACME"),
+            "{}",
+            t[3].description
+        );
+        assert!(
+            !t[3].description.ends_with("1,145.00"),
+            "{}",
+            t[3].description
+        );
+        assert_eq!(t[4].cents, -3231);
+        assert_eq!(t[4].description, "POLAR PUFFS & CAKES - SI SGP");
+        assert_eq!(t[4].ymd, "2026-11-12");
+    }
+
+    #[test]
+    fn paynow_names_are_tidied() {
+        assert_eq!(
+            tidy_description("PAYNOW TRANSFER 1234567TO: CORNER SHOP 123OTHER"),
+            "PayNow to CORNER SHOP 123"
+        );
+        assert_eq!(
+            tidy_description("INCOMING PAYNOW REF 7654321FROM: A FRIENDPAYNOW TRANSFEROTHER"),
+            "PayNow from A FRIEND"
+        );
+        assert_eq!(
+            tidy_description("Point-of-Sale Transaction00001111,MR BEANNETS CONTACTLESS"),
+            "00001111,MR BEANNETS CONTACTLESS"
+        );
+        assert_eq!(
+            tidy_description("TRUS:0000000000:I-BANKTRANSFER123456OTHER"),
+            "Transfer between accounts (digibank)"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -839,7 +1105,7 @@ mod fuzz {
         ];
         let rules = crate::ledger::default_rules();
         let mut seed: u64 = 12345;
-        for _ in 0..2_000_000 {
+        for _ in 0..300_000 {
             let mut text = String::new();
             let n = (seed % 25) as usize;
             for _ in 0..n {

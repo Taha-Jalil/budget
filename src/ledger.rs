@@ -36,6 +36,10 @@ pub struct Rule {
 pub const UNCATEGORISED: &str = "Uncategorised";
 
 /// Rules used until the user loads or adds their own.
+/// Bump this when adding default rules, so people who already use the app
+/// get the new ones too.
+pub const RULES_VERSION: u32 = 2;
+
 pub fn default_rules() -> Vec<Rule> {
     let pairs = [
         ("grab", "Transport"),
@@ -64,6 +68,34 @@ pub fn default_rules() -> Vec<Rule> {
         ("singtel", "Bills"),
         ("starhub", "Bills"),
         ("sp services", "Bills"),
+        ("luckin", "Food"),
+        ("old chang kee", "Food"),
+        ("polar puffs", "Food"),
+        ("mr bean", "Food"),
+        ("ya kun", "Food"),
+        ("toast box", "Food"),
+        ("subway", "Food"),
+        ("kfc", "Food"),
+        ("burger king", "Food"),
+        ("jollibee", "Food"),
+        ("bengawan", "Food"),
+        ("4fingers", "Food"),
+        ("food republic", "Food"),
+        ("foodfare", "Food"),
+        ("f&b", "Food"),
+        ("coffee", "Food"),
+        ("cafe", "Food"),
+        ("bakery", "Food"),
+        ("cheers", "Groceries"),
+        ("7-eleven", "Groceries"),
+        ("don don donki", "Groceries"),
+        ("watsons", "Shopping"),
+        ("guardian", "Shopping"),
+        ("popular", "Shopping"),
+        ("daiso", "Shopping"),
+        ("perfum", "Shopping"),
+        ("ez-link", "Transport"),
+        ("tada", "Transport"),
         ("salary", "Income"),
         ("giro", "Bills"),
     ];
