@@ -12,6 +12,7 @@
 mod ai;
 mod insights;
 mod ledger;
+mod pdf;
 mod theme;
 mod view;
 
@@ -155,6 +156,10 @@ impl BudgetApp {
                 app.saved.transactions.len()
             );
         }
+        // Files given on the command line, e.g. from Windows "Open with".
+        for arg in std::env::args_os().skip(1) {
+            app.load_path(Path::new(&arg));
+        }
         app
     }
 
@@ -210,7 +215,16 @@ impl BudgetApp {
     }
 
     fn load_path(&mut self, path: &Path) {
-        match ledger::load_statement(path, &self.saved.rules) {
+        let is_pdf = path
+            .extension()
+            .map(|e| e.to_string_lossy().eq_ignore_ascii_case("pdf"))
+            .unwrap_or(false);
+        let result = if is_pdf {
+            pdf::load_pdf(path, &self.saved.rules)
+        } else {
+            ledger::load_statement(path, &self.saved.rules).map_err(|e| e.to_string())
+        };
+        match result {
             Ok(loaded) => self.add_loaded(loaded, file_name(path)),
             Err(e) => self.status = format!("Couldn't open {}: {e}", file_name(path)),
         }
@@ -218,8 +232,8 @@ impl BudgetApp {
 
     fn open_statements(&mut self) {
         let picked = rfd::FileDialog::new()
-            .set_title("Open bank statements (CSV)")
-            .add_filter("CSV", &["csv"])
+            .set_title("Open bank statements (PDF or CSV)")
+            .add_filter("Statements", &["pdf", "csv"])
             .pick_files();
         if let Some(paths) = picked {
             for path in paths {
@@ -240,14 +254,14 @@ impl BudgetApp {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
             let path = file.path().to_path_buf();
-            let is_csv = path
+            let ext = path
                 .extension()
-                .map(|e| e.to_string_lossy().eq_ignore_ascii_case("csv"))
-                .unwrap_or(false);
-            if is_csv {
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if ext == "csv" || ext == "pdf" {
                 self.load_path(&path);
             } else {
-                self.status = format!("{} isn't a CSV file", file_name(&path));
+                self.status = format!("{} isn't a PDF or CSV statement", file_name(&path));
             }
         }
     }

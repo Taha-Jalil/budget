@@ -183,7 +183,7 @@ impl BudgetApp {
             ui.with_layout(right(), |ui| {
                 self.more_menu(ui);
                 if theme::ink_button(ui, "Add statements")
-                    .on_hover_text("Or drag CSV files onto the window")
+                    .on_hover_text("PDF or CSV. You can also drag files onto the window.")
                     .clicked()
                 {
                     self.open_statements();
@@ -292,7 +292,7 @@ impl BudgetApp {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
-                    "Download your transactions as a CSV from internet banking, then drag the file onto this window.",
+                    "Download a PDF e-statement (or a CSV) from internet banking, then drag it onto this window.",
                 )
                 .weak(),
             );

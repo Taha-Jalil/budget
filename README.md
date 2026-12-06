@@ -37,10 +37,22 @@ Each category keeps one colour everywhere (Bills blue, Groceries green, Shopping
 
 ## Use your own statement
 
-1. In your bank's internet banking, download your transaction history as **CSV**.
-2. Drag the file onto the window, or click **Open statements…** (you can pick several at once).
+1. Download your statement from your bank's internet banking. **PDF** statements (what Singapore banks give you) and **CSV** exports both work.
+2. Drag the file onto the window, or click **Add statements** (you can pick several at once).
 
-Loading a statement that overlaps one you already loaded only adds the new transactions. The app looks for a header row with a **date** column, a **description** column (also accepts Reference, Details, Merchant), and either one **Amount** column or separate **Debit** and **Credit** columns. Lines of account info above the header are skipped. Dates can be `2026-11-03`, `03/11/2026` or `03 Nov 2026`. Amounts like `-12.50`, `1,500.00`, `(12.50)` and `12.50 DR` all work. Lines it can't read are listed at the bottom of the Transactions tab.
+Loading a statement that overlaps one you already loaded only adds the new transactions.
+
+### PDF statements
+
+The app doesn't have a separate reader per bank. It pulls the text out of the PDF and looks for lines that start with a date and end with an amount, which is how DBS/POSB, OCBC, UOB, Citi, HSBC, Standard Chartered and Maybank statements are laid out. To decide whether money went in or out it uses, in order: a `CR`/`DR` mark, a minus sign or brackets, the change in the running balance, and finally whether it's a credit card statement (where a plain amount is a charge). Lines like "Balance B/F" and totals are skipped, and a description that wraps onto a second line is joined back up.
+
+- **Password-protected PDF?** Open it in your PDF reader, choose **Print**, then **Save as PDF**. The copy has no password.
+- **Scanned PDF (a picture of a page)?** There's no text to read, so the app will say it found nothing. Use the CSV export instead.
+- So far this has only been tested on made-up PDFs in bank-account, credit-card and signed-amount layouts, not on real bank statements. If yours comes out wrong, the lines it couldn't read are listed at the bottom of the Transactions tab.
+
+### CSV files
+
+The app looks for a header row with a **date** column, a **description** column (also accepts Reference, Details, Merchant), and either one **Amount** column or separate **Debit** and **Credit** columns. Lines of account info above the header are skipped. Dates can be `2026-11-03`, `03/11/2026` or `03 Nov 2026`. Amounts like `-12.50`, `1,500.00`, `(12.50)` and `12.50 DR` all work. Lines it can't read are listed at the bottom of the Transactions tab.
 
 ## Categories, rules and budgets
 
@@ -67,6 +79,7 @@ To try the model from the command line: `cargo test --release -- --ignored --noc
 ## How the code is laid out
 
 - `src/ledger.rs`: reading statements, money maths, dates, categorising, merging without duplicates and finding subscriptions. No GUI code. Money is stored as whole cents in an `i64`, never as a decimal `f64`, to avoid rounding errors.
+- `src/pdf.rs`: reading PDF statements (text pulled out with `pdf-extract`, then matched line by line).
 - `src/insights.rs`: works out the key facts for a month. No AI here, just Rust.
 - `src/ai.rs`: downloads the model and runs it on a background thread with [candle](https://github.com/huggingface/candle), Hugging Face's pure-Rust machine learning library.
 - `src/view.rs` and `src/theme.rs`: drawing every screen, and the fonts and colours.

@@ -83,8 +83,7 @@ pub fn default_rules() -> Vec<Rule> {
 pub fn parse_cents(text: &str) -> Result<i64, String> {
     let mut cleaned = text
         .trim()
-        .replace(',', "")
-        .replace('$', "")
+        .replace([',', '$'], "")
         .replace("SGD", "");
     cleaned = cleaned.trim().to_string();
     if cleaned.is_empty() {
@@ -241,7 +240,7 @@ pub fn dollars(cents: i64) -> String {
     let mut grouped = String::new();
     let len = whole.len();
     for (i, ch) in whole.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(ch);
