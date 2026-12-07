@@ -79,6 +79,16 @@ The Insights tab runs a small language model, **Qwen2.5 1.5B Instruct**, inside 
 
 To try the model from the command line: `cargo test --release -- --ignored --nocapture`.
 
+
+### Your rules and notes for the AI
+
+Under **Your rules and notes for the AI** on the Insights tab you can:
+
+- write **rules** it should always follow, like "I'm a uni student, keep tips cheap" or "Transfers to my own savings account aren't spending";
+- add **files** (`.txt`, `.md` or `.csv`), like a `goals.md`. They're read fresh every time you ask, so edit them whenever.
+
+The facts from your statements still come first: the AI is told never to take this month's numbers from your notes. Only the first 3,000 characters of each file (6,000 in total) are read, so answers stay quick on a laptop.
+
 ## How the code is laid out
 
 - `src/ledger.rs`: reading statements, money maths, dates, categorising, merging without duplicates and finding subscriptions. No GUI code. Money is stored as whole cents in an `i64`, never as a decimal `f64`, to avoid rounding errors.

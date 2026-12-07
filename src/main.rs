@@ -66,6 +66,9 @@ struct Saved {
     custom_tokenizer: String,
     // Which set of default rules this person has seen (see RULES_VERSION).
     rules_version: u32,
+    // The person's own rules for the AI, and text files it should read.
+    ai_rules: String,
+    ai_files: Vec<String>,
 }
 
 impl Default for Saved {
@@ -81,6 +84,8 @@ impl Default for Saved {
             tab: Tab::Overview,
             custom_model: String::new(),
             rules_version: 0,
+            ai_rules: String::new(),
+            ai_files: Vec::new(),
             custom_tokenizer: String::new(),
         }
     }
@@ -563,12 +568,25 @@ impl BudgetApp {
         ai::ask(
             self.ai_engine.clone(),
             self.model_files(),
-            ai::SYSTEM_PROMPT.to_string(),
-            request,
+            ai::system_prompt(&self.saved.ai_rules),
+            request + &ai::context_block(&self.saved.ai_files),
             self.ai_stop.clone(),
             send,
             move || ctx.request_repaint(),
         );
+    }
+
+    fn add_ai_files(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Add notes for the AI")
+            .add_filter("Text", &["txt", "md", "csv"])
+            .pick_files();
+        for path in picked.unwrap_or_default() {
+            let path = path.display().to_string();
+            if !self.saved.ai_files.contains(&path) {
+                self.saved.ai_files.push(path);
+            }
+        }
     }
 
     fn start_download(&mut self, ctx: &egui::Context) {

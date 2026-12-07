@@ -1137,6 +1137,83 @@ impl BudgetApp {
             });
     }
 
+    /// Rules and text files the person wants the AI to keep in mind.
+    fn ai_rules_section(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::of(ui);
+        let count = usize::from(!self.saved.ai_rules.trim().is_empty()) + self.saved.ai_files.len();
+        let title = if count == 0 {
+            "Your rules and notes for the AI".to_string()
+        } else {
+            format!("Your rules and notes for the AI ({count})")
+        };
+        ui.collapsing(RichText::new(title).size(13.0).weak(), |ui| {
+            ui.label(
+                RichText::new(
+                    "The AI reads these every time you ask. Your statements are still \
+                     where the numbers come from.",
+                )
+                .size(13.0)
+                .color(p.muted),
+            );
+            ui.add_space(6.0);
+            ui.label(theme::bold("Rules"));
+            ui.add(
+                egui::TextEdit::multiline(&mut self.saved.ai_rules)
+                    .hint_text(
+                        "For example:\nI'm a uni student, so keep tips cheap and simple.\n\
+                         Transfers to my own savings account aren't spending.\n\
+                         I'm trying to save $200 a month for a trip.",
+                    )
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(10, 8)),
+            );
+            ui.add_space(8.0);
+            ui.label(theme::bold("Files"));
+            let mut remove = None;
+            for (i, path) in self.saved.ai_files.iter().enumerate() {
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone());
+                let missing = !std::path::Path::new(path).exists();
+                ui.horizontal(|ui| {
+                    let label = RichText::new(&name).size(14.0);
+                    ui.label(if missing { label.color(p.over) } else { label })
+                        .on_hover_text(path);
+                    if missing {
+                        ui.label(RichText::new("can't be found").size(12.5).color(p.over));
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                self.saved.ai_files.remove(i);
+            }
+            if self.saved.ai_files.is_empty() {
+                ui.label(
+                    RichText::new("No files yet. Text, Markdown or CSV files work, like a goals.md.")
+                        .size(13.0)
+                        .color(p.muted),
+                );
+            }
+            if ui.button("Add files…").clicked() {
+                self.add_ai_files();
+            }
+            ui.label(
+                RichText::new(format!(
+                    "Only the first {} characters of each file are read ({} in total), so the AI stays quick.",
+                    ai::MAX_FILE_CHARS,
+                    ai::MAX_CONTEXT_CHARS
+                ))
+                .size(12.5)
+                .color(p.muted),
+            );
+        });
+    }
+
     fn ask_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, facts: &[String]) {
         let p = Palette::of(ui);
         let mut start: Option<(String, String)> = None; // (what was asked, request)
@@ -1283,6 +1360,7 @@ impl BudgetApp {
             });
 
             ui.add_space(10.0);
+            self.ai_rules_section(ui);
             ui.collapsing(RichText::new("Model files").size(13.0).weak(), |ui| {
                 ui.label(
                     RichText::new(files.model.display().to_string())

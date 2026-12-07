@@ -369,6 +369,60 @@ Use only those facts. Never invent or recalculate numbers: copy amounts exactly 
 If the facts don't answer the question, say so. \
 Keep it short and practical, and don't give investment advice.";
 
+/// The most text taken from the person's own files, so the prompt stays
+/// small enough for a small model on a laptop CPU to read quickly.
+pub const MAX_FILE_CHARS: usize = 3000;
+pub const MAX_CONTEXT_CHARS: usize = 6000;
+
+/// The system prompt plus the person's own rules, if any. Their rules can
+/// change tone and focus, but the rule about facts stays on top.
+pub fn system_prompt(rules: &str) -> String {
+    let rules = rules.trim();
+    if rules.is_empty() {
+        return SYSTEM_PROMPT.to_string();
+    }
+    format!(
+        "{SYSTEM_PROMPT}\n\nThe person using the app gave you these rules and notes. \
+         Follow them, except that the facts always win, and never invent numbers:\n{rules}"
+    )
+}
+
+/// Text from the person's context files, to add to a request. Files are
+/// read each time, so edits show up without re-adding them. Long files are
+/// cut short, and missing ones are mentioned rather than failing the ask.
+pub fn context_block(paths: &[String]) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for path in paths {
+        let name = Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.clone());
+        let text = match fs::read(path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+            Err(_) => continue,
+        };
+        let room = MAX_CONTEXT_CHARS.saturating_sub(used).min(MAX_FILE_CHARS);
+        if room == 0 {
+            break;
+        }
+        let mut text: String = text.trim().chars().take(room + 1).collect();
+        if text.chars().count() > room {
+            text = text.chars().take(room).collect();
+            text.push_str(" […cut short]");
+        }
+        used += text.chars().count();
+        out.push_str(&format!("\n--- {name} ---\n{text}\n"));
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "\n\nBackground from my own notes (use it to understand me; it may be out of date, \
+         so take this month's numbers only from the facts above):{out}"
+    )
+}
+
 /// The request for the "Give me insights" button.
 pub fn insights_request(facts: &[String], history: &str) -> String {
     format!(
@@ -400,6 +454,32 @@ fn numbered(facts: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_and_files_join_the_prompt() {
+        assert_eq!(system_prompt("  "), SYSTEM_PROMPT);
+        let with = system_prompt("I'm a student. Transfers to savings aren't spending.");
+        assert!(with.starts_with(SYSTEM_PROMPT));
+        assert!(with.contains("Transfers to savings"));
+
+        let dir = std::env::temp_dir().join("budget-context-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let goals = dir.join("goals.md");
+        fs::write(&goals, "Save $200 a month for a trip.").unwrap();
+        let long = dir.join("long.txt");
+        fs::write(&long, "é".repeat(MAX_FILE_CHARS + 50)).unwrap();
+        let paths = vec![
+            goals.display().to_string(),
+            dir.join("missing.txt").display().to_string(),
+            long.display().to_string(),
+        ];
+        let block = context_block(&paths);
+        assert!(block.contains("--- goals.md ---\nSave $200"), "{block}");
+        assert!(!block.contains("missing.txt"));
+        assert!(block.contains("[…cut short]"));
+        assert!(context_block(&[]).is_empty());
+    }
 
     /// Runs the model in `BUDGET_MODEL_DIR` (or the app's own download).
     /// Ignored by default because it needs the model files:
