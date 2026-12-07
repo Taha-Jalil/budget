@@ -2,6 +2,7 @@
 name = "budget"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 candle-core = "0.11.1"

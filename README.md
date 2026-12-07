@@ -1,6 +1,6 @@
 # Budget
 
-A desktop budgeting app written in Rust. Open bank statement CSVs and it sorts every transaction into a category, then shows monthly budgets, spending charts, trends and repeating charges. Nothing leaves your computer: no bank login and no internet connection needed.
+A desktop budgeting app written in Rust. Open your bank statements (PDF or CSV, including Singapore banks like DBS/POSB) and it sorts every transaction into a category, then shows monthly budgets, spending charts, trends and repeating charges. A small AI model running on your own computer can explain your spending. Nothing leaves your computer: no bank login, and the only download is the AI model, once.
 
 ![Budget app screenshot](screenshot.png)
 
@@ -105,6 +105,14 @@ Run the tests with `cargo test`.
 
 - Read bank transaction-alert emails to update automatically.
 - Create a brand-new category from the right-click menu.
+
+## How this was made
+
+Built with [Claude](https://claude.ai) (Anthropic's AI) writing the code, while I chose the features, the design and the direction, and tested it on my own bank statements. My hand-written Rust practice lives in separate repositories.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The bundled fonts have their own licence (below).
 
 ## Fonts
 
