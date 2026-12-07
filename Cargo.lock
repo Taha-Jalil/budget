@@ -568,6 +568,7 @@ dependencies = [
  "lopdf",
  "pdf-extract",
  "rfd",
+ "ron",
  "serde",
  "tokenizers",
  "ureq",

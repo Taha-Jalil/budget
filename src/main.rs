@@ -17,7 +17,7 @@ mod theme;
 mod view;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -117,13 +117,75 @@ struct BudgetApp {
     ai_asked: String,
     download: Option<Arc<Mutex<ai::Download>>>,
     download_cancel: Arc<AtomicBool>,
+    // What was last written to the save file, to spot changes.
+    last_written: String,
+}
+
+/// The app's own save file, written straight away whenever anything changes.
+/// (eframe's built-in saving writes on a background thread, which can be cut
+/// off when the window closes, so settings and statements were lost.)
+fn save_file() -> Option<PathBuf> {
+    eframe::storage_dir("Budget").map(|dir| dir.join("budget.ron"))
+}
+
+/// Reads the save file. `None` means there isn't one yet (first launch).
+fn read_save_file() -> Option<Result<Saved, String>> {
+    let path = save_file()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(ron::de::from_str(&text).map_err(|e| {
+        // Keep the unreadable file rather than overwrite it.
+        let _ = std::fs::copy(&path, path.with_extension("ron.unreadable"));
+        e.to_string()
+    }))
+}
+
+/// Writes to a temporary file first and then swaps it in, so a crash or
+/// power cut mid-write can't leave a half-written save file.
+fn write_save_file(text: &str) -> Result<(), String> {
+    let path = save_file().ok_or("no folder to save in")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let temp = path.with_extension("ron.tmp");
+    std::fs::write(&temp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &path).map_err(|e| e.to_string())
 }
 
 impl BudgetApp {
+    /// Saves if anything changed since the last save. Called every frame;
+    /// encoding is quick, and frames only run while the app is in use.
+    fn save_if_changed(&mut self) {
+        let Ok(text) = ron::ser::to_string_pretty(&self.saved, ron::ser::PrettyConfig::default())
+        else {
+            return;
+        };
+        if text == self.last_written {
+            return;
+        }
+        match write_save_file(&text) {
+            Ok(()) => self.last_written = text,
+            Err(e) => self.status = format!("Couldn't save your data: {e}"),
+        }
+    }
+
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let saved: Saved = match cc.storage {
-            Some(storage) => eframe::get_value(storage, eframe::APP_KEY).unwrap_or_default(),
-            None => Saved::default(),
+        let mut load_problem = None;
+        let (saved, has_save): (Saved, bool) = match read_save_file() {
+            Some(Ok(saved)) => (saved, true),
+            Some(Err(e)) => {
+                load_problem = Some(format!(
+                    "Your saved data couldn't be read ({e}). A copy was kept as budget.ron.unreadable."
+                ));
+                (Saved::default(), true)
+            }
+            // No save file yet: take what eframe's older saving kept, if any.
+            None => match cc
+                .storage
+                .and_then(|s| eframe::get_value::<Saved>(s, eframe::APP_KEY))
+            {
+                Some(saved) => (saved, true),
+                None => (Saved::default(), false),
+            },
         };
         let mut saved = saved;
         if saved.rules_version < ledger::RULES_VERSION {
@@ -140,7 +202,9 @@ impl BudgetApp {
             }
             saved.rules_version = ledger::RULES_VERSION;
         }
-        let first_run = saved.transactions.is_empty() && saved.sources.is_empty();
+        // Only a brand-new install gets the sample data, so clearing
+        // everything doesn't bring the sample back on the next launch.
+        let first_run = !has_save;
 
         let mut app = BudgetApp {
             saved,
@@ -166,6 +230,7 @@ impl BudgetApp {
             ai_asked: String::new(),
             download: None,
             download_cancel: Arc::new(AtomicBool::new(false)),
+            last_written: String::new(),
         };
         theme::install(&cc.egui_ctx);
         app.apply_look(&cc.egui_ctx);
@@ -178,6 +243,9 @@ impl BudgetApp {
                 "Welcome back: {} transactions",
                 app.saved.transactions.len()
             );
+        }
+        if let Some(problem) = load_problem {
+            app.status = problem;
         }
         // Files given on the command line, e.g. from Windows "Open with".
         for arg in std::env::args_os().skip(1) {
@@ -643,10 +711,15 @@ impl eframe::App for BudgetApp {
         self.handle_dropped_files(&ctx);
         self.poll_ai();
         self.draw(ui);
+        self.save_if_changed();
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, eframe::APP_KEY, &self.saved);
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        self.save_if_changed();
+    }
+
+    fn on_exit(&mut self) {
+        self.save_if_changed();
     }
 }
 
@@ -687,4 +760,25 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(BudgetApp::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn saved_state_round_trips() {
+        let mut saved = Saved::default();
+        saved.transactions = ledger::load_statement_text(SAMPLE, &saved.rules)
+            .unwrap()
+            .transactions;
+        saved.sources.push("statement.pdf".into());
+        saved.budgets.insert("Food".into(), 15000);
+        saved.overrides.insert("key".into(), "Food".into());
+        saved.ai_rules = "I'm a student".into();
+        let text = ron::ser::to_string(&saved).expect("encode");
+        let back: Saved = ron::de::from_str(&text).expect("decode");
+        assert_eq!(back.transactions.len(), saved.transactions.len());
+        assert_eq!(back.ai_rules, "I'm a student");
+    }
 }

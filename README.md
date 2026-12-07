@@ -40,7 +40,7 @@ Each category keeps one colour everywhere (Bills blue, Groceries green, Shopping
 1. Download your statement from your bank's internet banking. **PDF** statements (what Singapore banks give you) and **CSV** exports both work.
 2. Drag the file onto the window, or click **Add statements** (you can pick several at once).
 
-Loading a statement that overlaps one you already loaded only adds the new transactions.
+Loading a statement that overlaps one you already loaded only adds the new transactions. Everything you load and every setting is saved straight away to `%APPDATA%\Budget\data\budget.ron` (on a Mac, `~/Library/Application Support/Budget/budget.ron`), so it's all there next time you open the app.
 
 ### PDF statements
 
